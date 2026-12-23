@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Alerta y sueño · ReadiWatch</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+:root{--bg:#f3f5f9;--card:#fff;--tx:#172033;--ln:#dde2ec;--az:#1f3864;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#10141d;--card:#192030;--tx:#e6e9f0;--ln:#2c354a;--az:#2e5597}}
+*{box-sizing:border-box}body{margin:0;font:14px Arial,sans-serif;background:var(--bg);color:var(--tx)}
+header{background:var(--az);color:#fff;padding:14px 20px}h1{margin:0;font-size:18px}h3{margin:0 0 8px;font-size:14px}
+main{max-width:1200px;margin:auto;padding:14px;display:grid;gap:12px}
+.c{background:var(--card);border:1px solid var(--ln);border-radius:10px;padding:14px;min-width:0}
+.f{display:flex;flex-wrap:wrap;gap:12px;align-items:end}label{display:grid;gap:3px;font-size:12px}
+input,select,button{font:inherit;padding:6px 8px;border:1px solid var(--ln);border-radius:6px;background:var(--card);color:var(--tx)}button{cursor:pointer}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}.p{grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
+.k b{display:block;font-size:24px;margin-top:4px}.s{overflow:auto;max-height:420px}
+table{width:100%;border-collapse:collapse;white-space:nowrap}th{position:sticky;top:0;background:var(--az);color:#fff}td,th{padding:6px 8px;border-bottom:1px solid var(--ln);text-align:right}td:first-child,th:first-child{text-align:left}
+#dias tr{cursor:pointer}
+</style></head><body>
+<header><h1>Alerta y sueño · ReadiWatch</h1></header>
+<main>
+<section class="c f">
+ <label>Cargar Excel (uno o varios)<input type="file" id="xl" accept=".xlsx,.xls,.csv" multiple></label>
+ <button id="exp">Descargar respaldo</button>
+ <label>Restaurar respaldo<input type="file" id="imp" accept=".json"></label>
+ <button id="del">Borrar todo</button><span id="msg"></span>
+</section>
+<section class="c f">
+ <label>Desde<input type="date" id="d1"></label><label>Hasta<input type="date" id="d2"></label>
+ <label>Persona<select id="per"></select></label><button id="all">Todo el rango</button>
+ <label><span><input type="checkbox" id="ss"> Incluir sin score</span></label>
+ <label><span><input type="checkbox" id="sh"> Incluir sin horas/sueño</span></label>
+</section>
+<section class="g" id="kpi"></section>
+<section class="g p">
+ <div class="c"><h3>Nivel de alerta</h3><canvas id="c1"></canvas></div>
+ <div class="c"><h3>Sueño efectivo</h3><canvas id="c2"></canvas></div>
+ <div class="c"><h3>Datos disponibles</h3><canvas id="c3"></canvas></div>
+</section>
+<section class="c"><h3>Por día (clic en una fila para ver solo ese día)</h3><div class="s" id="dias"></div></section>
+<section class="c"><h3>Promedios por <select id="gr"><option value="s">semana</option><option value="m">mes</option><option value="a">año</option></select></h3><div class="s" id="prom"></div></section>
+<section class="c"><h3>Por persona</h3><div class="s" id="pers"></div></section>
+</main>
+<script>
+const $=i=>document.getElementById(i);
+let data={},db,charts={};
+const req=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+async function init(){
+ try{const o=indexedDB.open('readiwatch',1);o.onupgradeneeded=()=>o.result.createObjectStore('k');db=await req(o);
+  data=await req(db.transaction('k').objectStore('k').get('data'))||{};}
+ catch(e){db=null;$('msg').textContent='Este navegador no permite guardar aquí.'}
+ refresh();
+}
+async function save(){
+ if(!db)return false;
+ try{const t=db.transaction('k','readwrite');t.objectStore('k').put(data,'data');
+  await new Promise((ok,no)=>{t.oncomplete=ok;t.onabort=t.onerror=no});return true}catch(e){return false}
+}
+const num=v=>v===''||v==null||isNaN(v)?null:+v;
+function time(v){ // texto "AAAA-MM-DD HH:MM" o número de Excel
+ if(typeof v==='number')return (v-25569)*864e5;
+ const m=String(v||'').match(/(\d{4})-(\d\d)-(\d\d)(?:[ T](\d\d):(\d\d))?/);
+ return m?Date.UTC(m[1],m[2]-1,m[3],m[4]||0,m[5]||0):null;
+}
+function parse(rows){
+ let n=0,u=0;
+ for(const r of rows){
+  const t=time(r.Date);if(t==null||!r.Name)continue;
+  const d=new Date(t).toISOString().slice(0,10),a=time(r['Sleep onset (local)']),b=time(r['Wake (local)']),min=num(r['Minutes asleep']);
+  const k=(r.Identifier||r.FS_Id||r.Name)+'|'+d;
+  k in data?u++:n++;
+  data[k]={n:String(r.Name).trim(),d,s:num(r['Average Alertness']),h:a!=null&&b>a?(b-a)/36e5:null,e:min>0?min/60:null};
+ }
+ return [n,u];
+}
+$('xl').onchange=async ev=>{
+ let n=0,u=0;
+ try{
+  for(const f of ev.target.files){
+   const wb=XLSX.read(await f.arrayBuffer());
+   const rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:''});
+   if(!rows.length||!('Name' in rows[0]&&'Date' in rows[0]))throw Error(f.name+': la primera hoja no tiene las columnas Name y Date');
+   const [a,b]=parse(rows);n+=a;u+=b;
+  }
+  const ok=await save();
+  $('d1').value=$('d2').value='';refresh();
+  $('msg').textContent=`${n} registros nuevos, ${u} actualizados. ${ok?'Guardado.':'NO se pudo guardar.'}`;
+ }catch(e){$('msg').textContent='Error: '+e.message}
+ ev.target.value='';
+};
+$('exp').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));a.download='respaldo_readiwatch.json';a.click()};
+$('imp').onchange=async ev=>{
+ try{Object.assign(data,JSON.parse(await ev.target.files[0].text()));const ok=await save();refresh();$('msg').textContent=ok?'Respaldo restaurado.':'Cargado, pero no se pudo guardar.'}
+ catch(e){$('msg').textContent='Respaldo no válido.'}
+ ev.target.value='';
+};
+$('del').onclick=async()=>{if(!confirm('¿Borrar todos los datos guardados en este navegador?'))return;data={};await save();$('d1').value=$('d2').value='';refresh()};
+$('all').onclick=()=>{$('d1').value=$('d2').value='';refresh()};
+['d1','d2','per','ss','sh','gr'].forEach(i=>$(i).onchange=refresh);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const avg=(l,k)=>{const v=l.map(x=>x[k]).filter(x=>x!=null);return v.length?v.reduce((a,b)=>a+b)/v.length:null};
+const f1=v=>v==null?'-':v.toFixed(1);
+const hm=v=>{if(v==null)return'-';const m=Math.round(v*60);return Math.floor(m/60)+':'+String(m%60).padStart(2,'0')};
+const group=(l,fn)=>l.reduce((o,x)=>((o[fn(x)]??=[]).push(x),o),{});
+const table=(id,head,rows)=>$(id).innerHTML=`<table><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</table>`;
+function week(d){const t=new Date(d+'T00:00Z');t.setUTCDate(t.getUTCDate()-(t.getUTCDay()+6)%7);return 'Sem '+t.toISOString().slice(0,10)}
+function donut(id,labels,vals,colors){
+ const tot=vals.reduce((a,b)=>a+b,0);
+ charts[id]?.destroy();
+ charts[id]=new Chart($(id),{type:'doughnut',data:{labels:labels.map((l,i)=>`${l}: ${vals[i]} (${tot?Math.round(vals[i]*100/tot):0}%)`),datasets:[{data:vals,backgroundColor:colors}]},
+  options:{cutout:'58%',animation:false,plugins:{legend:{position:'bottom',labels:{color:getComputedStyle(document.body).color}}}}});
+}
+function refresh(){
+ const all=Object.values(data),names=[...new Set(all.map(x=>x.n))].sort((a,b)=>a.localeCompare(b)),p=$('per').value;
+ $('per').innerHTML='<option value="">TODOS</option>'+names.map(n=>`<option>${esc(n)}</option>`).join('');$('per').value=names.includes(p)?p:'';
+ const ds=all.map(x=>x.d).sort();
+ if(!$('d1').value)$('d1').value=ds[0]||'';if(!$('d2').value)$('d2').value=ds.at(-1)||'';
+ const l=all.filter(x=>x.d>=$('d1').value&&x.d<=$('d2').value&&(!$('per').value||x.n===$('per').value)&&($('ss').checked||x.s!=null)&&($('sh').checked||(x.h!=null&&x.e!=null)));
+ $('kpi').innerHTML=[['Registros',l.length],['Personas',new Set(l.map(x=>x.n)).size],['Score promedio',f1(avg(l,'s'))],['Horas ReadiWatch',hm(avg(l,'h'))],['Sueño efectivo (h)',f1(avg(l,'e'))]].map(([a,b])=>`<div class="c k">${a}<b>${b}</b></div>`).join('');
+ const c=fn=>l.filter(fn).length,S=x=>x.s,E=x=>x.e;
+ donut('c1',['Alto ≥90','Medio 80-89','Bajo 70-79','Crítico <70','Sin score'],[c(x=>S(x)>=90),c(x=>S(x)>=80&&S(x)<90),c(x=>S(x)>=70&&S(x)<80),c(x=>S(x)!=null&&S(x)<70),c(x=>S(x)==null)],['#2e7d32','#f9a825','#ef6c00','#c62828','#b0bec5']);
+ donut('c2',['8 h o más','7 a 8 h','6 a 7 h','Menos de 6 h','Sin dato'],[c(x=>E(x)>=8),c(x=>E(x)>=7&&E(x)<8),c(x=>E(x)>=6&&E(x)<7),c(x=>E(x)!=null&&E(x)<6),c(x=>E(x)==null)],['#1f3864','#2e75b6','#9dc3e6','#c62828','#b0bec5']);
+ donut('c3',['Score y sueño','Solo score','Solo sueño','Sin datos'],[c(x=>S(x)!=null&&E(x)!=null),c(x=>S(x)!=null&&E(x)==null),c(x=>S(x)==null&&E(x)!=null),c(x=>S(x)==null&&E(x)==null)],['#1f3864','#2e75b6','#f9a825','#b0bec5']);
+ const rows=o=>Object.keys(o).sort().map(k=>[k,o[k].length,f1(avg(o[k],'s')),hm(avg(o[k],'h')),f1(avg(o[k],'e'))]);
+ const H=['Registros','Score','Horas ReadiWatch','Sueño efectivo (h)'];
+ table('dias',['Fecha',...H],rows(group(l,x=>x.d)));
+ $('dias').querySelectorAll('tr').forEach((tr,i)=>i&&(tr.onclick=()=>{$('d1').value=$('d2').value=tr.cells[0].textContent;refresh()}));
+ table('prom',['Periodo',...H],rows(group(l,x=>$('gr').value==='s'?week(x.d):x.d.slice(0,$('gr').value==='m'?7:4))));
+ table('pers',['Persona',...H],rows(group(l,x=>x.n)));
+}
+init();
+</script></body></html>
